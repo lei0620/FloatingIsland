@@ -71,6 +71,17 @@ impl State {
 }
 impl Drop for State {fn drop(&mut self){self.persist();}}
 
+/// Restore the fixed-size companion within a work area, including after a display is unplugged.
+pub(crate) fn pet_origin(saved: Option<[i32; 2]>, size: Vec2, ctx: &egui::Context) -> Option<Pos2> {
+    let areas = work_areas();
+    let saved = saved.map(|[x,y]| egui::pos2(x as f32, y as f32));
+    let area = saved.and_then(|p| areas.iter().find(|area| area.rect.contains(p))).or_else(|| areas.first())?;
+    let scale = area.scale * ctx.zoom_factor();
+    let last = (area.rect.max - size * scale).max(area.rect.min);
+    let p = saved.unwrap_or(last - egui::vec2(32.0, 32.0) * scale);
+    Some(p.clamp(area.rect.min, last) / ctx.pixels_per_point())
+}
+
 #[cfg(windows)]
 fn work_areas()->Vec<Area>{
     use windows::Win32::{Foundation::{BOOL,LPARAM,RECT},Graphics::Gdi::{EnumDisplayMonitors,GetMonitorInfoW,HDC,HMONITOR,MONITORINFO}};

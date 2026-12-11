@@ -497,11 +497,20 @@ fn weather_attribution_opens_its_source_without_changing_pages(){
 fn weather_refresh_keeps_music_and_settings_shortcuts_separate(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::with_weather();
     h.media=crate::smtc::NowPlaying{source:"cloudmusic.exe".into(),title:"歌曲".into(),artist:"歌手".into(),playing:true,..Default::default()};
+    h.app.settings.clock_seconds=true;
+    h.app.settings.clock_12h=true;
+    h.app.settings.clock_period=1;
+    h.power=(Some(58),false);
     h.app.show_page(8);h.hover(H::local(300.0,60.0),1.0);
     let rect=|name|h.ctx.read_response(egui::Id::new(("card",true,name))).unwrap().rect;
     let refresh=rect("weather-refresh");
     assert!(!refresh.intersects(rect("header-music")));
     assert!(!refresh.intersects(rect("page-settings")));
+    let clock_left=h.shapes.iter().filter_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text().contains("周") => Some(t.visual_bounding_rect().left()),
+        _=>None,
+    }).reduce(f32::min).expect("展开后显示日期");
+    assert!(refresh.right()<clock_left);
 }
 
 #[test]
@@ -4448,6 +4457,26 @@ fn shelf_remove_keeps_original_file() {
 }
 
 #[test]
+fn shelf_add_and_clear_have_separate_click_targets_with_files() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.shelf.items.push("审查资料.pdf".into());
+    h.app.show_page(3);
+    h.hover(H::local(300.0, 60.0), 1.0);
+    let target = |key| h.ctx.read_response(egui::Id::new(("card", true, key))).unwrap().rect;
+    let add = target("shelf-add");
+    let clear = target("shelf-clear");
+    assert!(clear.right() < add.left());
+    h.click(add.center());
+    assert!(h.cmds.contains(&crate::app::Cmd::AddFiles));
+    assert!(h.app.confirm_clear.is_none());
+    h.click(clear.center());
+    assert!(h.app.confirm_clear.is_some() && h.app.shelf.items.len() == 1);
+    h.click(clear.center());
+    assert!(h.app.shelf.items.is_empty());
+}
+
+#[test]
 fn shelf_duplicate_drop_reports_existing_files_and_preserves_the_current_page() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let dir=crate::model::config_dir();std::fs::create_dir_all(&dir).unwrap();
@@ -6660,10 +6689,11 @@ fn ui_alignment_layout_gallery(){
         h.quota_accounts(3);h
     }
     let collapsed=["collapsed","quota-pill","volume","caps","power","network","meeting","meeting-dingtalk","meeting-wecom","bt-headphones","bt-keyboard","bt-mouse","bt-gamepad","bt-phone","bt-other","bt-speaker","codex-notice","external-notice"];
-    let scenes=["page-0","page-1","page-2","page-3","page-4","page-5","page-6","page-7","lyrics","music-empty","music-no-lyrics","todo-empty","shelf-empty","mail-empty","mail-code","mail-detail","calendar-featured","calendar-editor","reminder","todo-editor","water-chart","water-settings","focus-settings","focus-running","focus-rest","quota-single","quota-dual","quota-empty","quota-error"];
+    let scenes=["page-0","page-1","page-2","page-3","page-4","page-5","page-6","page-7","page-8","lyrics","music-empty","music-no-lyrics","todo-empty","shelf-empty","mail-empty","mail-code","mail-detail","calendar-featured","calendar-editor","reminder","todo-editor","water-chart","water-settings","focus-settings","focus-running","focus-rest","quota-single","quota-dual","quota-empty","quota-error"];
     for ppp in [1.0,1.25,2.0]{for name in scenes.into_iter().chain(collapsed){
         let mut h=fixture();let page=name.strip_prefix("page-").and_then(|p|p.parse::<usize>().ok()).unwrap_or(match name{"lyrics"|"music-empty"|"music-no-lyrics"=>0,"shelf-empty"=>3,"mail-empty"|"mail-code"|"mail-detail"=>5,"calendar-featured"|"calendar-editor"=>7,"water-settings"=>2,"focus-settings"=>1,_=>4});
         if name=="todo-empty"{h.app.todos.items.clear();}if name=="shelf-empty"{h.app.shelf.items.clear();}if name=="mail-empty"{h.app.mail.accounts.clear();}
+        if page == crate::app::WEATHER_PAGE { h.app.settings.visible_pages[page] = true; }
         if !collapsed.contains(&name){h.app.show_page(page);}
         if name == "music-empty" { h.media = Default::default(); }
         if name == "music-no-lyrics" { h.app.show_lyrics = false; }
@@ -6760,7 +6790,7 @@ fn ui_alignment_layout_gallery(){
             raster.free_textures(&out.textures_delta);
         }
     }}
-    for width in [600.0,690.0]{for tab in 0..14{
+    for width in [600.0,690.0]{for tab in 0..=crate::pet_companion::SETTINGS_TAB{
         let mut h=fixture();h.app.settings_tab=tab;h.app.open_settings();h.ctx.set_embed_viewports(false);
         if tab == 12 {
             h.app.chat_notification(crate::messengers::Source::WeCom, "同事 · 明天下午三点开会".into());
@@ -7375,7 +7405,7 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                 viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(1.0),..Default::default()})).collect(),..Default::default()};
             *capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));
         });
-        for tab in 0..14 {
+        for tab in 0..=crate::pet_companion::SETTINGS_TAB {
             h.app.settings_tab=tab;
             // AI 额度的添加账号表单默认收起，点「＋ 添加账号」才展开；展开后再检查表单行对齐。
             h.app.quota.connect_open=tab==11;
@@ -7412,7 +7442,7 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                         for choice in choices {assert!((center(label)-center(choice)).abs()<1.0,"{label}与{choice}应垂直居中：{} / {}",center(label),center(choice));}
                     }
                 }
-                let background=if dark{egui::Color32::from_rgb(25,25,27)}else{egui::Color32::WHITE};
+                let background=if dark{egui::Color32::from_rgb(24,27,32)}else{egui::Color32::from_rgb(247,248,250)};
 
                 assert!(child.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Rect(r) if r.fill==background && r.rect.width()>400.0)));
                 raster.update_textures(&root.textures_delta);raster.update_textures(&child.textures_delta);
@@ -10213,6 +10243,81 @@ fn background_services_follow_the_module_switch(){
     for page in [MAIL_PAGE,QUOTA_PAGE,SHELF_PAGE] {h.app.set_page_visible(page,true);}
     h.app.settings.mail_enabled=false;h.app.integrations.config.clipboard=false;h.app.quota.config.enabled=false;
     assert!(!h.app.mail_active() && !h.app.clipboard_active() && !h.app.quota_active(),"模块内的开关仍然有效");
+}
+
+#[test]
+fn desktop_pet_nickname_can_be_edited_at_minimum_settings_width() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    fn frame(h: &mut H, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(346.0, 450.0))),
+            events, focused: true, ..Default::default()
+        };
+        h.shapes = h.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| h.app.pet_settings(ui));
+        }).shapes;
+    }
+    fn click(h: &mut H, label: &str) {
+        frame(h, vec![]);
+        let pos = h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                let rect = text.visual_bounding_rect();
+                assert!(shape.clip_rect.contains_rect(rect), "{label} must fit the window");
+                Some(rect.center())
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing button: {label}"));
+        for pressed in [true, false] {
+            frame(h, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default()
+            }]);
+        }
+        frame(h, vec![]);
+    }
+    frame(&mut h, vec![]);
+    assert_eq!(h.app.settings.pet_name, "小浮");
+    click(&mut h, "改名");
+    frame(&mut h, vec![egui::Event::Text("浮浮🌙".into())]);
+    click(&mut h, "保存");
+    assert_eq!(crate::model::Settings::load().pet_name, "浮浮🌙");
+    click(&mut h, "栗栗");
+    assert_eq!(h.app.settings.pet_name, "浮浮🌙");
+    click(&mut h, "改名");
+    frame(&mut h, vec![egui::Event::Text("丢弃".into())]);
+    click(&mut h, "取消");
+    assert_eq!(h.app.settings.pet_name, "浮浮🌙");
+
+    h.ctx.set_visuals(egui::Visuals::dark());
+    click(&mut h, "改名");
+    frame(&mut h, vec![egui::Event::Text("雾里".into())]);
+    let path = crate::model::config_dir().join("settings.txt");
+    let original = path.with_extension("saved");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    click(&mut h, "保存");
+    assert_eq!(h.app.settings.pet_name, "浮浮🌙");
+    assert_eq!(h.app.companion.name_draft.as_deref(), Some("雾里"));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&original, &path).unwrap();
+    click(&mut h, "保存");
+    assert_eq!(crate::model::Settings::load().pet_name, "雾里");
+    fn press_key(h: &mut H, key: egui::Key) {
+        for pressed in [true, false] {
+            frame(h, vec![egui::Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Default::default()
+            }]);
+        }
+    }
+    click(&mut h, "改名");
+    frame(&mut h, vec![egui::Event::Text("放弃".into())]);
+    press_key(&mut h, egui::Key::Escape);
+    assert!(h.app.companion.name_draft.is_none());
+    assert_eq!(h.app.settings.pet_name, "雾里");
+    click(&mut h, "改名");
+    frame(&mut h, vec![egui::Event::Text(" ".into())]);
+    press_key(&mut h, egui::Key::Enter);
+    assert_eq!(crate::model::Settings::load().pet_name, "小浮");
 }
 
 #[test]

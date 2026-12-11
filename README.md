@@ -4,6 +4,10 @@
 
 项目基于[岛仔](https://github.com/Renly1994/xiaotang-daozai)二次开发。浮岛原名 Leidao，已有安装入口和配置可继续使用。
 
+按住 Ctrl 将鼠标移到浮岛上，可临时隐藏浮岛并操作下方窗口。松开 Ctrl 后恢复显示。
+
+在「设置 → 桌宠」可以换形象、导入图片、改昵称，并开启桌面互动。
+
 ## 下载安装
 
 在[发布页](https://github.com/lei0620/FloatingIsland/releases/latest)下载 `FloatingIsland-v版本号-windows-x64.zip`，完整解压后运行 `Leidao.exe`。支持 64 位 Windows 10 和 Windows 11。

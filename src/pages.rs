@@ -769,8 +769,8 @@ impl App {
             let base = if confirming { Color32::from_rgb(120, 28, 36) } else { theme::BTN };
             let hover = if confirming { Color32::from_rgb(150, 34, 44) } else { theme::BTN_HOVER };
             // 放在右下角：顶栏中间是日期时间，宽度随 12 小时制等设置变化。
-            let (x, y) = (377.0 - lw, 109.0);
-            let body = c.faded(1.0 - drag);
+            let (x, y) = (CONTENT_RIGHT - 42.0 - 6.0 - lw, 109.0);
+            let body = tools.clone();
             let light = self.settings.light_glass() && !confirming;
             let (r, bc) = if light { crate::glass::secondary_capsule(&body, [x, y, lw, 17.0], "shelf-clear", true) }
                 else { capsule(&body, x, y, lw, 17.0, "shelf-clear", base, hover) };

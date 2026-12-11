@@ -330,7 +330,7 @@ impl Shell {
         match daozai::system::connect(ctx.clone(),messenger::NotificationFilter::for_settings(&self.app.settings)){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status="正在请求 Windows 通知权限…".into();},Err(e)=>self.app.listener_status=format!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。",e.code())}
     }
 
-    fn env(&mut self, ctx: &egui::Context) -> Env {
+    fn env(&mut self, ctx: &egui::Context, ctrl_hidden: bool) -> Env {
         if let Some((source,rx))=&self.music_volume_rx {
             if let Ok(success)=rx.try_recv() {
                 if !success && self.media.lock().is_ok_and(|media|media.source==*source) {
@@ -352,7 +352,9 @@ impl Shell {
             .unwrap_or(Pos2::new(self.win_x, self.placement_gap as f32));
         #[cfg(windows)]
         let origin=self.native.as_ref().and_then(|w|w.logical_origin(ppp)).unwrap_or(origin);
-        let cursor = cursor_logical(ppp).map(|(x, y)| Pos2::new(x - origin.x, y - origin.y));
+        let cursor = if ctrl_hidden { None } else {
+            cursor_logical(ppp).map(|(x, y)| Pos2::new(x - origin.x, y - origin.y))
+        };
         // 所在屏幕换算到窗口逻辑坐标，供通知详情等浮层避开屏幕边缘。
         #[cfg(windows)]
         let screen=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|{
@@ -492,6 +494,10 @@ impl eframe::App for Shell {
             }
         }
         #[cfg(windows)]
+        let (ctrl_hidden, island_hidden);
+        #[cfg(not(windows))]
+        let ctrl_hidden = false;
+        #[cfg(windows)]
         {
             while let Ok(observation)=self.system_rx.try_recv(){
                 let new=observation.system;
@@ -509,8 +515,10 @@ impl eframe::App for Shell {
                 self.fullscreen=observation.fullscreen;
             }
             self.hidden=daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            ctrl_hidden = self.native.as_ref().is_some_and(|w| w.update_ctrl_hide(!self.hidden));
+            island_hidden = self.hidden || ctrl_hidden;
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
-            if self.app.settings.skin.is_glass() && !self.hidden {
+            if self.app.settings.skin.is_glass() && !island_hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
                 let ppp=ctx.pixels_per_point();
                 if let Some(origin)=self.native.as_ref().and_then(|w|w.logical_origin(ppp)) {
@@ -622,7 +630,7 @@ impl eframe::App for Shell {
             }
         }
         self.poll_codex_open();
-        let env = self.env(ctx);
+        let env = self.env(ctx, ctrl_hidden);
         self.reconcile_modules();
         // v0.5.5 邮件：开关 / 间隔 / 账号清单变了就重新对齐收信线程，再把事件交给界面。
         // 每帧只比较不复制，确有变化时才复制账号清单。
@@ -669,7 +677,7 @@ impl eframe::App for Shell {
         if let Some(native) = &mut self.native {
             let settings = &self.app.settings;
             native.update_sampled_backdrop(ctx, settings.uses_leidao_glass(),
-                settings.glass_blur && !self.hidden && self.placed);
+                settings.glass_blur && !island_hidden && self.placed);
         }
         let mut out = None;
         egui::CentralPanel::default()
@@ -687,7 +695,7 @@ impl eframe::App for Shell {
             // 先处理本帧输入和动画，再决定是否移动，避免悬停或按下的首帧仍使用旧状态。
             let hovering=env.cursor.is_some_and(|p|out.hit.contains(p)||out.notice_hit.is_some_and(|r|r.contains(p)));
             let shift=if !self.app.settings.oled_shift {(0,0)}
-                else if !self.hidden && !hovering && self.app.oled_shift_idle(ctx) {
+                else if !island_hidden && !hovering && self.app.oled_shift_idle(ctx) {
                     ctx.request_repaint_after(daozai::oled_shift::until_next_step(self.t0.elapsed()));
                     let target=daozai::oled_shift::shift(true,self.app.settings.dock,self.t0.elapsed());
                     daozai::oled_shift::toward(self.oled_shift,target)
@@ -706,7 +714,7 @@ impl eframe::App for Shell {
         if let Some(native) = &mut self.native {
             // 兼容渲染：读回的画面交给分层窗口，边缘保留抗锯齿。画面变化（或有其他输入）时才请求下一次读回，
             // 读回完成本身触发的那一帧若画面没变就停下，静止时不会一直空转。
-            if native.wants_frames() {
+            if !island_hidden && native.wants_frames() {
                 let (shot,other_input)=ctx.input(|i|(
                     i.events.iter().rev().find_map(|e|match e{egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None}),
                     i.events.iter().any(|e|!matches!(e,egui::Event::Screenshot{..})),
@@ -723,17 +731,20 @@ impl eframe::App for Shell {
                 }
             }
             let r = |r: egui::Rect| (r.left(), r.top(), r.width(), r.height());
-            // 保留主窗口的事件循环，避免全屏隐藏后设置窗口无法关闭或重新打开。
-            let region=if self.hidden {(0.0,0.0,0.0,0.0)} else {r(out.region)};
-            let areas = if self.hidden { Vec::new() } else { out.pointer_areas };
+            // 清空窗口区域，让下层窗口接收输入，同时保留设置窗口的事件循环。
+            let (region, areas, drop_zone, glass) = if island_hidden {
+                ((0.0, 0.0, 0.0, 0.0), Vec::new(), None, None)
+            } else {
+                (r(out.region), out.pointer_areas, out.file_drop_zone.map(r), out.glass.as_deref())
+            };
             let center = areas.first().map(|area| area.rect().center());
-            native.update(region, areas, if self.hidden{None}else{out.file_drop_zone.map(r)},if self.hidden{None}else{out.glass.as_deref()},ctx.pixels_per_point(), out.editing, !self.hidden && out.expanded);
-            let icon = if self.hidden { egui::CursorIcon::Default } else { ctx.output(|output| output.cursor_icon) };
+            native.update(region, areas, drop_zone, glass, ctx.pixels_per_point(), out.editing, !island_hidden && out.expanded);
+            let icon = if island_hidden { egui::CursorIcon::Default } else { ctx.output(|output| output.cursor_icon) };
             if native.set_drag_cursor(icon) {
                 // winit 在 Windows 上会把 Grab 和 Grabbing 都映射为四向箭头。
                 ctx.set_cursor_icon(egui::CursorIcon::Default);
             }
-            if !self.hidden && self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top && !self.app.settings.dock.is_side() {
+            if !island_hidden && self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top && !self.app.settings.dock.is_side() {
                 if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
                     native.keep_above_top_bar(display.bounds);
                 }
@@ -883,6 +894,17 @@ impl eframe::App for Shell {
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
                 },
+                Cmd::ChoosePetImage => {
+                    #[cfg(windows)]
+                    match daozai::system::pick_files_for("选择桌宠形象（PNG、JPEG 或 WebP）", false) {
+                        Ok(files) => {
+                            if let Some(path) = files.into_iter().next() {
+                                self.app.import_pet_image(path, ctx);
+                            }
+                        }
+                        Err(_) => self.app.pet_picker_failed(),
+                    }
+                }
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say("已复制");},
                 Cmd::Notify(title, body, sound) => {
                     #[cfg(windows)] {
@@ -929,6 +951,7 @@ impl eframe::App for Shell {
         #[cfg(windows)] let autostart = self.autostart;
         #[cfg(not(windows))] let autostart = false;
         self.app.poll_config_webdav();
+        self.app.desktop_pet_ui(ctx);
         self.app.settings_ui(ctx, autostart);
         self.app.mail_reader_ui(ctx);
         if let Some(path)=std::env::var_os("DAOZAI_DIAGNOSTICS_FILE") {
@@ -937,7 +960,7 @@ impl eframe::App for Shell {
                 self.diagnostic_clock=PollClock::now();
             }
         }
-        #[cfg(windows)] let repaint_after=if self.hidden{Duration::from_secs(1)}else{out.repaint_after};
+        #[cfg(windows)] let repaint_after=if island_hidden{Duration::from_secs(1)}else{out.repaint_after};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
         schedule_repaint(ctx,repaint_after);
         // 只记慢帧：卡顿反馈时能直接看出是渲染慢还是输入被吞（页面/展开状态一并记下）。

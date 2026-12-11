@@ -9,14 +9,14 @@
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::poll_clock::PollClock;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreatePolygonRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN, RGN_OR, WINDING};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_LBUTTON,VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_CONTROL,VK_LBUTTON,VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -76,27 +76,44 @@ impl DragCapture {
     }
 }
 
-/// 拖文件进岛：拖放感应区只在每帧的 `update` 里检查，而岛静止时（没有吉祥物动画、
-/// 没有播放音乐，例如侧边停靠）一秒才画一帧，拖到岛上往往来不及扩大接收区域。
-/// 这里用一个几乎不占资源的小线程：每 80 ms 看一次鼠标键，只有按住且光标在岛的画布内时
-/// 才请求重绘，让感应区及时生效；平时不触发任何绘制。
-fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context){
-    let raw=hwnd.0 as isize;
-    let mut was_down=false;
-    let _=std::thread::Builder::new().name("daozai-drag-watch".into()).spawn(move||loop{
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        unsafe {
-            let hwnd=HWND(raw as *mut _);
-            if !IsWindow(hwnd).as_bool(){return;}
-            let down=GetAsyncKeyState(VK_LBUTTON.0 as i32)<0 || GetAsyncKeyState(VK_RBUTTON.0 as i32)<0;
-            // 松开后补一帧，让拖放状态及时复位；否则静止时一秒才画一帧，连续点击会沿用上次的按下位置。
-            if was_down && !down {ctx.request_repaint();}
-            was_down=down;
-            if !down {continue;}
-            let mut cursor=POINT::default();let mut rect=RECT::default();
-            if GetCursorPos(&mut cursor).is_err() || GetWindowRect(hwnd,&mut rect).is_err(){continue;}
-            if cursor.x>=rect.left && cursor.x<rect.right && cursor.y>=rect.top && cursor.y<rect.bottom {ctx.request_repaint();}
+fn window_cursor(hwnd: HWND) -> Option<((i32, i32), RECT)> {
+    let mut cursor = POINT::default();
+    let mut rect = RECT::default();
+    unsafe {
+        GetCursorPos(&mut cursor).ok()?;
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+    Some(((cursor.x - rect.left, cursor.y - rect.top), rect))
+}
+
+fn ctrl_hide_target(hidden: bool, ctrl_down: bool, over_island: impl FnOnce() -> bool) -> bool {
+    ctrl_down && (hidden || over_island())
+}
+
+/// 静止的岛也要及时响应拖放和 Ctrl。隐藏期间靠全局键状态唤醒恢复帧。
+fn watch_pointer(hwnd: HWND, ctx: eframe::egui::Context, ctrl_hidden: Arc<AtomicBool>) {
+    let raw = hwnd.0 as isize;
+    let mut was_down = false;
+    let mut interval = Duration::from_millis(80);
+    let _ = std::thread::Builder::new().name("daozai-pointer-watch".into()).spawn(move || loop {
+        std::thread::sleep(interval);
+        let hwnd = HWND(raw as *mut _);
+        if !unsafe { IsWindow(hwnd).as_bool() } { return; }
+        let (down, ctrl_down) = unsafe {
+            (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0,
+             GetAsyncKeyState(VK_CONTROL.0 as i32) < 0)
+        };
+        let hidden = ctrl_hidden.load(Ordering::Relaxed);
+        interval = Duration::from_millis(if ctrl_down || hidden { 25 } else { 80 });
+        let cursor = (down || ctrl_down && !hidden).then(|| window_cursor(hwnd)).flatten();
+        let target = ctrl_hide_target(hidden, ctrl_down, || cursor.is_some_and(|((x, y), _)| inside_hit(x, y)));
+        let drag_inside = down && cursor.is_some_and(|((x, y), rect)| {
+            x >= 0 && x < rect.right - rect.left && y >= 0 && y < rect.bottom - rect.top
+        });
+        if target != hidden || was_down && !down || drag_inside {
+            ctx.request_repaint();
         }
+        was_down = down;
     });
 }
 
@@ -402,6 +419,7 @@ pub struct Window {
     hook: HWINEVENTHOOK,
     browser_state: (Option<bool>,PollClock),
     drag_capture: DragCapture,
+    ctrl_hidden: Arc<AtomicBool>,
     /// 当前生效的贴合轮廓（物理像素键）、毛玻璃的合成模糊层与其状态。
     glass: Option<Vec<i32>>,
     backdrop: Option<crate::composition::Backdrop>,
@@ -486,8 +504,19 @@ impl Window {
         // 本机验证用：DAOZAI_OUTLINE_TEST=alpha 按 AMD 等路径处理；=opaque 再假装读回的画面没有透明通道。
         let opaque_surface=surface_needs_outline_clip(backend,&vendor,&renderer) || outline_test().is_some();
         if opaque_surface{glass_diagnostic(&format!("渲染兼容：{vendor} {renderer} {backend:?}，不直接信任系统透明合成，首帧前先按轮廓裁剪"));}
-        watch_drag(hwnd,cc.egui_ctx.clone());
-        Some(Self { hwnd, layering:Layering::Pending,region: (i32::MIN, 0, 0, 0), expanded: false, hook, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), glass:None, backdrop:None, sampled_backdrop:Default::default(), uses_sampled_glass:false, blur:false, blur_unavailable:false, outline:ShapeAlpha::default(), opaque_surface })
+        let ctrl_hidden = Arc::default();
+        watch_pointer(hwnd, cc.egui_ctx.clone(), Arc::clone(&ctrl_hidden));
+        Some(Self { hwnd, layering:Layering::Pending,region: (i32::MIN, 0, 0, 0), expanded: false, hook, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), ctrl_hidden, glass:None, backdrop:None, sampled_backdrop:Default::default(), uses_sampled_glass:false, blur:false, blur_unavailable:false, outline:ShapeAlpha::default(), opaque_surface })
+    }
+
+    pub fn update_ctrl_hide(&self, visible: bool) -> bool {
+        let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
+        let hidden = self.ctrl_hidden.load(Ordering::Relaxed);
+        let target = ctrl_hide_target(hidden, ctrl_down, || {
+            visible && window_cursor(self.hwnd).is_some_and(|((x, y), _)| inside_hit(x, y))
+        });
+        self.ctrl_hidden.store(target, Ordering::Relaxed);
+        target
     }
 
     /// Position the canvas in physical pixels for the selected display and dock.
@@ -614,8 +643,7 @@ impl Window {
         // 仅在拖动进入感应区后扩大 OLE 接收区域，避免普通点击改变透明窗口裁剪。
         let button_down=unsafe{GetAsyncKeyState(VK_LBUTTON.0 as i32)<0 || GetAsyncKeyState(VK_RBUTTON.0 as i32)<0};
         let zone=file_drop_zone.map(|(x,y,w,h)|(px(x),px(y),px(x+w),px(y+h)));
-        let mut cursor=POINT::default();let mut window=RECT::default();
-        let cursor=unsafe{(GetCursorPos(&mut cursor).is_ok() && GetWindowRect(self.hwnd,&mut window).is_ok()).then_some((cursor.x-window.left,cursor.y-window.top))};
+        let cursor=window_cursor(self.hwnd).map(|(point, _)| point);
         let threshold=unsafe{((GetSystemMetrics(SM_CXDRAG)/2).max(1),(GetSystemMetrics(SM_CYDRAG)/2).max(1))};
         let capture=self.drag_capture.update(button_down,cursor,zone,threshold);
         let r=file_drag_region(r,zone,capture);
@@ -718,6 +746,17 @@ mod tests {
     static NATIVE_STATE_LOCK:Mutex<()>=Mutex::new(());
 
     #[test]
+    fn ctrl_hides_only_after_hover_and_restores_after_release() {
+        assert!(!ctrl_hide_target(false, false, || true));
+        assert!(!ctrl_hide_target(false, true, || false));
+        let hidden = ctrl_hide_target(false, true, || true);
+        assert!(hidden);
+        assert!(ctrl_hide_target(hidden, true, || false));
+        assert!(!ctrl_hide_target(hidden, false, || true));
+        assert!(!ctrl_hide_target(hidden, false, || false));
+    }
+
+    #[test]
     fn opaque_surface_clips_black_background_even_without_system_blur(){
         let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
         use windows::Win32::Graphics::Gdi::{GetWindowRgn,PtInRegion};
@@ -731,7 +770,7 @@ mod tests {
             let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP,-10000,-10000,px(400.0),px(200.0),None,None,None,None).unwrap();
             let saved=HIT.lock().unwrap_or_else(|e|e.into_inner()).clone();
             {
-                let mut native=Window{hwnd,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable,outline:ShapeAlpha::default(), opaque_surface:surface_needs_outline_clip(backend,vendor,renderer)};
+                let mut native=Window{hwnd,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),ctrl_hidden:Default::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable,outline:ShapeAlpha::default(), opaque_surface:surface_needs_outline_clip(backend,vendor,renderer)};
                 let shapes=[crate::app::GlassShape::Round(eframe::egui::Rect::from_min_max(eframe::egui::pos2(80.0,60.0),eframe::egui::pos2(320.0,160.0)),25.0)];
                 native.update((0.0,0.0,400.0,200.0),vec![test_area(80.0,60.0,320.0,160.0)],None,Some(&shapes),ppp,false,false);
                 let region=CreateRectRgn(0,0,0,0);
@@ -763,7 +802,7 @@ mod tests {
             let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,windows::core::w!("BUTTON"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-10000,-10000,w as i32,h as i32,None,None,None,None).unwrap();
             let saved=HIT.lock().unwrap_or_else(|e|e.into_inner()).clone();
             {
-                let mut native=Window{hwnd,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,opaque_surface:true,outline:ShapeAlpha::default()};
+                let mut native=Window{hwnd,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),ctrl_hidden:Default::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,opaque_surface:true,outline:ShapeAlpha::default()};
                 let island=crate::shape::outline(Rect::from_min_max(pos2(80.0,0.0),pos2(320.0,60.0)),12.0,10.0,20.0);
                 let shapes=[GlassShape::Outline(island)];
                 // 读回的画面：岛体黑色、画布也是黑色，alpha 全部 255——和 AMD OpenGL 读回的一样。
@@ -870,7 +909,7 @@ mod tests {
             let create=||TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-10000,-10000,416,140,None,None,None,None).unwrap());
             for layered in [false,true] {
                 let island=create();let cover=create();
-                let mut native=Window{hwnd:island.0,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,opaque_surface:false,outline:ShapeAlpha::default()};
+                let mut native=Window{hwnd:island.0,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),ctrl_hidden:Default::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,opaque_surface:false,outline:ShapeAlpha::default()};
                 if layered {
                     let mut display=crate::layered::Layered::new().unwrap();
                     display.present(island.0,[416,140],&vec![0;416*140*4]).unwrap();
@@ -919,7 +958,7 @@ mod tests {
             assert!(above(cover.0,island.0),"先复现其他窗口盖住岛体");
             let foreground=GetForegroundWindow();
             let saved=HIT.lock().unwrap_or_else(|e|e.into_inner()).clone();
-            let mut native=Window{hwnd:island.0,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,outline:ShapeAlpha::default(), opaque_surface:false};
+            let mut native=Window{hwnd:island.0,layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),ctrl_hidden:Default::default(),glass:None,backdrop:None,sampled_backdrop:Default::default(),uses_sampled_glass:false,blur:false,blur_unavailable:false,outline:ShapeAlpha::default(), opaque_surface:false};
             let update=|native:&mut Window,expanded|native.update((0.0,0.0,416.0,140.0),vec![test_area(0.0,0.0,416.0,140.0)],None,None,1.0,false,expanded);
             update(&mut native,true);
             assert!(above(island.0,cover.0),"展开时必须重新抬高实际窗口层级，不能只检查置顶标记");

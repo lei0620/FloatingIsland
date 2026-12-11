@@ -533,16 +533,19 @@ mod tests {
     impl ClientProcess {
         fn new()->Self{
             use std::os::windows::process::CommandExt;
-            let child=std::process::Command::new("powershell.exe")
-                .args(["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command","[System.Threading.Thread]::Sleep(60000)"])
-                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            // A native stdin reader stays alive until this specific fixture closes its pipe.
+            // Heavy builds must not let a sibling account time out before its exit is tested.
+            let reader=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/findstr.exe");
+            let child=std::process::Command::new(reader)
+                .args(["/L","fixture"])
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
                 .creation_flags(0x08000000).spawn().unwrap();
             Self(child)
         }
-        fn exit(&mut self){self.0.kill().unwrap();self.0.wait().unwrap();}
+        fn exit(&mut self){drop(self.0.stdin.take());self.0.wait().unwrap();}
     }
     impl Drop for ClientProcess {
-        fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+        fn drop(&mut self){drop(self.0.stdin.take());let _=self.0.wait();}
     }
     fn qq_target(pid:u32)->Target{Target{unread:crate::app::Unread{source:crate::app::Messenger::Qq,pid,window:pid as isize},started:u64::from(pid)}}
     #[test]

@@ -13,6 +13,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(crate) const DEFAULT_PET_NAME: &str = "小浮";
+pub(crate) const PET_NAME_LIMIT: usize = 24;
+
+pub(crate) fn normalized_pet_name(raw: &str) -> String {
+    let name: String = raw.trim().chars().filter(|c| !c.is_control()).take(PET_NAME_LIMIT).collect();
+    match name.trim() {
+        "" => DEFAULT_PET_NAME.to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
 }
@@ -287,6 +298,10 @@ pub struct Settings {
     pub dock: Dock,
     pub settings_theme: crate::settings_theme::SettingsTheme,
     pub pet: bool,
+    pub(crate) pet_avatar: crate::pet_companion::Avatar,
+    pub(crate) pet_name: String,
+    pub(crate) desktop_pet: bool,
+    pub(crate) pet_position: Option<[i32; 2]>,
     pub minimal: bool,
     pub browser_minimal: bool,
     pub avoid_browsers: bool,
@@ -357,7 +372,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), island_top_gap: crate::display_layout::DEFAULT_TOP_GAP, skin: Skin::GlassLight, island_shape: IslandShape::Pill, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,false], pause_hidden_modules: false, page_order: [0,1,2,3,4,5,6,7,8], show_clock: true, show_battery: true, show_weather: true, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, notice_preferences: Default::default(), sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: false, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sedentary_enabled: false, sedentary_minutes: 60, health_persistent: false, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), island_top_gap: crate::display_layout::DEFAULT_TOP_GAP, skin: Skin::GlassLight, island_shape: IslandShape::Pill, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, pet_avatar: Default::default(), pet_name: DEFAULT_PET_NAME.into(), desktop_pet: false, pet_position: None, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,false], pause_hidden_modules: false, page_order: [0,1,2,3,4,5,6,7,8], show_clock: true, show_battery: true, show_weather: true, clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, notice_preferences: Default::default(), sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: false, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sedentary_enabled: false, sedentary_minutes: 60, health_persistent: false, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -424,6 +439,10 @@ impl Settings {
                 "island_size" => s.island_size = island_size_value(v.parse::<u32>().unwrap_or(100)),
                 "island_offset" => s.island_offset = v.parse::<i32>().unwrap_or(0).clamp(-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX),
                 "oled_shift" => s.oled_shift = v != "0",
+                "pet_avatar" => s.pet_avatar = crate::pet_companion::Avatar::parse(&v),
+                "pet_name" => s.pet_name = normalized_pet_name(&v),
+                "desktop_pet" => s.desktop_pet = v == "1",
+                "pet_position" => s.pet_position = v.split_once(',').and_then(|(x,y)| Some([x.parse().ok()?, y.parse().ok()?])),
                 "pet" => s.pet = v == "1" || v.eq_ignore_ascii_case("true"),
                 "minimal" => s.minimal = v == "1" || v.eq_ignore_ascii_case("true"),
                 "browser_minimal" => s.browser_minimal = v == "1",
@@ -529,7 +548,11 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let _ = write_kv(&config_dir().join("settings.txt"), &self.pairs());
+        let _ = self.try_save();
+    }
+
+    pub(crate) fn try_save(&self) -> std::io::Result<()> {
+        write_kv(&config_dir().join("settings.txt"), &self.pairs())
     }
 
     pub(crate) fn pairs(&self) -> Vec<(String, String)> {
@@ -545,6 +568,10 @@ impl Settings {
                 ("oled_shift".into(),(self.oled_shift as u8).to_string()),
                 ("settings_theme".into(),self.settings_theme.key().into()),
                 ("island_glass".into(),(self.light_glass() as u8).to_string()),
+                ("pet_avatar".into(), self.pet_avatar.key().into()),
+                ("pet_name".into(), self.pet_name.clone()),
+                ("desktop_pet".into(), u8::from(self.desktop_pet).to_string()),
+                ("pet_position".into(), self.pet_position.map(|[x,y]| format!("{x},{y}")).unwrap_or_default()),
                 ("pet".into(), if self.pet { "1".to_string() } else { "0".to_string() }),
                 ("minimal".into(), if self.minimal { "1".to_string() } else { "0".to_string() }),
                 ("browser_minimal".into(), (self.browser_minimal as u8).to_string()),

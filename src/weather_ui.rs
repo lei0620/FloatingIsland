@@ -938,11 +938,12 @@ impl App {
     fn page_weather_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let loading = self.weather.loading;
         let ready=self.weather_can_refresh();
-        c.text(326.0, 23.0, if loading { "更新中" } else if ready { "刷新" } else { "稍后刷新" }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
-        if c.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟").clicked() && ready {
+        // Keep the action beside the page title, clear of the battery and footer pagination.
+        let footer=WEATHER_H-4.0;
+        c.centered_text(104.0, 19.0, if loading { "更新中" } else if ready { "刷新" } else { "稍后刷新" }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
+        if c.hit(81.0, 8.0, 46.0, 22.0, "weather-refresh").on_hover_text("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟").clicked() && ready {
             self.weather_refresh();
         }
-        let footer=WEATHER_H-4.0;
         let source=self.weather_source.displayed;
         let source_label=if source==crate::weather_source_ui::Provider::Qweather{"QWeather"}else{source.name()};
         let source_w=c.text(404.0,footer,source_label,10.0,W::Regular,theme::GRAY,H::Right);
@@ -968,7 +969,7 @@ impl App {
             } else if let Some(error) = &self.weather.error {
                 ("天气暂时取不到", error.clone())
             } else {
-                ("还没有天气数据", "点右上「刷新」重试".to_string())
+                ("还没有天气数据", "点标题旁的「刷新」重试".to_string())
             };
             c.text(209.5, 104.0, title, 13.0, W::Semibold, theme::WHITE, H::Center);
             c.text(209.5, 124.0, &c.fit(&detail, 10.5, W::Regular, 320.0), 10.5, W::Regular, theme::GRAY, H::Center);

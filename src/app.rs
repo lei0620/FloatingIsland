@@ -213,6 +213,7 @@ pub enum Cmd {
     DisconnectNotifications,
     ToggleAutostart,
     AddFiles,
+    ChoosePetImage,
     DragFile(PathBuf),
     QuotaRefresh,
     QuotaConnected,
@@ -883,6 +884,7 @@ pub struct App {
     pub(crate) todo_first: usize,
     pub(crate) todo_choosing: bool,
     pub(crate) pet: crate::pet::Pet,
+    pub(crate) companion: crate::pet_companion::Companion,
     pub(crate) last_drink: Option<(u32, usize)>,
     // 其它
     toast: Option<(String, f64)>,
@@ -1031,7 +1033,7 @@ impl App {
             listener_status: "尚未连接".into(),
             wechat_status: String::new(),
             wechat_listener_active: false, wecom_listener_active: false, notification_bell_until: 0.0, notification_bell_at: -10.0, notification_bell_codex: None, notification_bell_messenger: None, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
-            todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
+            todo_first: 0, todo_choosing: false, pet: Default::default(), companion: Default::default(), last_drink: None,
             toast: None, toast_below: false,
             last_input: 0.0, system_idle: None,
             last_cursor: None,
@@ -1812,7 +1814,17 @@ impl App {
         (width,height)
     }
     pub fn set_pet(&mut self,enabled:bool) {
-        self.settings.pet=enabled;if enabled {self.settings.minimal=false;}self.settings.save();
+        if self.try_set_pet(enabled).is_err() { self.say("岛上吉祥物设置未保存"); }
+    }
+    pub(crate) fn try_set_pet(&mut self, enabled: bool) -> std::io::Result<()> {
+        let previous = (self.settings.pet, self.settings.minimal);
+        self.settings.pet = enabled;
+        if enabled { self.settings.minimal = false; }
+        if let Err(error) = self.settings.try_save() {
+            (self.settings.pet, self.settings.minimal) = previous;
+            return Err(error);
+        }
+        Ok(())
     }
     pub fn set_minimal(&mut self,enabled:bool) {
         self.settings.minimal=enabled;if enabled {self.settings.pet=false;}self.settings.save();
@@ -2242,7 +2254,7 @@ impl App {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
             let fit=if self.island_lyrics_active()||self.notice.is_some(){1.0}else{((WIN_W-32.0)/self.resident.target.width).min(1.0)};
-            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,self.skin_palette());
+            self.draw_island_pet(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET));
         }
         if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
@@ -3057,6 +3069,7 @@ impl App {
         let hd = local_cx - (date_w + 8.0 + clock_w) / 2.0;
         let hd = if self.page == WATER_PAGE { hd.max(186.0) }
             else if self.page == CALENDAR_PAGE { hd.max(154.0) }
+            else if self.page == WEATHER_PAGE { hd.max(136.0) }
             else { hd };
         let hc = hd + date_w + 8.0;
         let hb = (344.0, 18.6);
@@ -3175,11 +3188,12 @@ impl App {
         self.pet.hovered = env.cursor.is_some_and(|p| (p.x-cx).abs() <= BAR_W/2.0+24.0 && (0.0..70.0).contains(&p.y));
         self.pet.worried = self.settings.show_battery && env.battery.is_some_and(|v|v<=20) && !env.charging || env.network == Some(false);
         let allowed = self.pet_enabled();
-        if !allowed { self.pet.reaction = None; self.pet.waking_until = 0.0; self.pet.expressions.clear(); }
+        let on_desktop = self.settings.desktop_pet && !env.fullscreen_hidden;
+        if !allowed && !on_desktop { self.pet.reaction = None; self.pet.waking_until = 0.0; self.pet.expressions.clear(); }
         let available = allowed && !self.open && !self.drag_hot;
         let shown = available;
         self.pet_a = anim::approach(self.pet_a, if shown {1.0}else{0.0}, 9.0, self.dt);
-        let visible = available && self.pet_a > 0.7 && self.progress() < 0.1;
+        let visible = on_desktop || (available && self.pet_a > 0.7 && self.progress() < 0.1);
         self.pet.advance(self.dt, visible);
         let state = self.pet_state();
         let gaze = env.cursor.map(|p| [((p.x-cx)/28.0).clamp(-3.0,3.0), ((p.y-15.0)/40.0).clamp(-1.0,1.5)])
@@ -3268,8 +3282,14 @@ impl App {
         for i in pages {
             let w = self.dots[i].pos.max(3.0);
             let on = anim::remap(w, 4.0, 16.0);
-            let col = paint::mix(Color32::from_rgb(92, 92, 96), theme::WHITE, on);
+            let marked = light.then(|| glass::mark(&c.painter));
+            let col = if light {
+                paint::mix(Color32::from_rgb(90, 104, 123), Color32::from_rgb(35, 44, 59), on)
+            } else {
+                paint::mix(Color32::from_rgb(112, 112, 120), theme::WHITE, on)
+            };
             c.fill(x, dot_y - 2.0, w, 4.0, 2.0, col);
+            if let Some(first) = marked { glass::keep_palette(&c.painter, first); }
             let hr = c.hit(x - 2.0, dot_y - 6.0, w + 4.0, 12.0, ("dot", i));
             hr.clone().on_hover_text(PAGE_NAMES[i]);
             if hr.hovered() && i != self.page {

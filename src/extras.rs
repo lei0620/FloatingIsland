@@ -1262,10 +1262,12 @@ impl App {
 }
 
 fn switch(ui:&mut egui::Ui,value:&mut bool,label:&str)->bool {
-    let (rect,response)=ui.allocate_exact_size(egui::vec2(34.0,20.0),egui::Sense::click());
+    let (target,response)=ui.allocate_exact_size(egui::vec2(34.0,28.0),egui::Sense::click());
+    let response=response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let rect=egui::Rect::from_center_size(target.center(),egui::vec2(34.0,20.0));
     if response.clicked(){*value=!*value;}
     response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),*value,label));
-    let fill=if *value{Color32::from_rgb(48,171,91)}else{settings_color(ui.ctx(),Color32::from_rgb(82,85,92),Color32::from_rgb(181,187,196))};
+    let fill=if *value{settings_color(ui.ctx(),Color32::from_rgb(41,143,88),Color32::from_rgb(31,128,80))}else{settings_color(ui.ctx(),Color32::from_rgb(90,98,111),Color32::from_rgb(128,139,155))};
     ui.painter().rect_filled(rect,10.0,fill);
     if response.has_focus() {
         ui.painter().rect_stroke(rect.expand(2.0),12.0,ui.visuals().selection.stroke,egui::StrokeKind::Outside);
@@ -1294,7 +1296,7 @@ fn setting_row_controls(ui:&mut egui::Ui,title:&str,description:&str,width:f32,c
             ui.set_width(text_w);
             ui.spacing_mut().item_spacing.y=2.0;
             ui.add(egui::Label::new(egui::RichText::new(title).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41)))).wrap());
-            if !description.is_empty(){ui.add(egui::Label::new(egui::RichText::new(description).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90)))).wrap());}
+            if !description.is_empty(){ui.add(egui::Label::new(egui::RichText::new(description).size(12.5).color(crate::settings_theme::muted(ctx))).wrap());}
         });
         // add_space 之后还会再插入一次 item_spacing.x，这里一并扣掉，开关才不会每行往外挤一点。
         ui.add_space((ui.available_width()-width-ui.spacing().item_spacing.x).max(0.0));
@@ -1363,16 +1365,16 @@ fn island_size_slider(ui:&mut egui::Ui,value:&mut u32)->egui::Response {
 
 pub(crate) fn settings_hint(ui:&mut egui::Ui,text:&str){
     let ctx=&ui.ctx().clone();
-    ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(settings_color(ctx,Color32::from_gray(160),Color32::from_gray(105)))).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(crate::settings_theme::muted(ctx))).wrap());
 }
 pub(crate) fn settings_card(ui:&mut egui::Ui,add:impl FnOnce(&mut egui::Ui)) {
     settings_card_frame(ui.ctx()).show(ui,|ui|{ui.set_min_width(ui.available_width());add(ui);});
 }
 
 fn settings_card_frame(ctx: &egui::Context) -> egui::Frame {
-    egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(35,35,38),Color32::from_rgb(255,255,255)))
-        .stroke(egui::Stroke::new(1.0_f32,settings_color(ctx,Color32::from_rgb(55,58,64),Color32::from_rgb(230,233,238))))
-        .corner_radius(10.0).inner_margin(egui::Margin::symmetric(18,16))
+    egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(34,38,44),Color32::WHITE))
+        .stroke(egui::Stroke::new(1.0_f32,settings_color(ctx,Color32::from_rgb(58,64,73),Color32::from_rgb(219,225,233))))
+        .corner_radius(10.0).inner_margin(egui::Margin::symmetric(16,14))
 }
 /// 设置分页对应的功能模块（页面序号）；常规、通知、关于、页面管理不属于任何模块。
 pub(crate) fn settings_tab_module(tab:usize)->Option<usize>{
@@ -1383,7 +1385,7 @@ pub(crate) fn settings_tab_module(tab:usize)->Option<usize>{
 pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
     let ctx=&ui.ctx().clone();
     ui.add_space(9.0);
-    ui.label(egui::RichText::new(text).size(13.0).color(settings_color(ctx,Color32::from_rgb(168,174,185),Color32::from_rgb(101,109,121))));
+    ui.label(egui::RichText::new(text).size(13.0).strong().color(crate::settings_theme::muted(ctx)));
     ui.add_space(2.0);
 }
 const MAINTAINER_WECHAT: &str = "Mr_Lei0620";
@@ -1526,8 +1528,8 @@ fn setting_choices(ui:&mut egui::Ui,title:&str,value:&mut u32,values:[u32;3],uni
     let options:Vec<(u32,&str)>=values.iter().zip(labels.iter()).map(|(v,l)|(*v,l.as_str())).collect();
     settings_control_row_right(ui,title,|ui|{settings_segmented(ui,value,&options,62.0);});
 }
-const SETTINGS_GROUPS: [(&str,usize,usize);12] = [
-    ("常规",0,0), ("页面管理",10,10), ("音乐与歌词",1,1), ("专注与饮水",2,3),
+const SETTINGS_GROUPS: [(&str,usize,usize);13] = [
+    ("常规",0,0), ("桌宠",crate::pet_companion::SETTINGS_TAB,crate::pet_companion::SETTINGS_TAB), ("页面管理",10,10), ("音乐与歌词",1,1), ("专注与饮水",2,3),
     ("待办与置物",4,5), ("任务与消息",12,12), ("剪贴板历史",13,13), ("通知、邮箱与日程",6,8), ("AI 额度",11,11), ("配置同步",14,14), ("天气",crate::app::WEATHER_SETTINGS_TAB,crate::app::WEATHER_SETTINGS_TAB), ("关于",9,9),
 ];
 
@@ -1554,11 +1556,14 @@ fn settings_capture(ctx:&egui::Context)->Option<usize>{
     }else if stage==4{
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
-    (stage==0).then(||std::env::var("DAOZAI_SETTINGS_CAPTURE_TAB").ok()?.parse::<usize>().ok().filter(|tab|*tab<=crate::app::WEATHER_SETTINGS_TAB)).flatten()
+    (stage==0).then(||std::env::var("DAOZAI_SETTINGS_CAPTURE_TAB").ok()?.parse::<usize>().ok().filter(|tab|*tab<=crate::pet_companion::SETTINGS_TAB)).flatten()
 }
 
 impl App {
     pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:bool){
+        if !self.settings_open || self.settings_tab != crate::pet_companion::SETTINGS_TAB {
+            self.companion.name_draft = None;
+        }
         if !self.settings_open{
             self.window_layout().close();
             ctx.forget_image(ALIPAY_QR_URI);
@@ -1603,11 +1608,19 @@ impl App {
                     if start==9 {ui.add_space((ui.available_height()-38.0).max(0.0));}
                     let selected=(start..=end).contains(&self.settings_tab);
                     let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),36.0),egui::Sense::click());
+                    let response=response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
                     if response.clicked() && !selected{self.settings_tab=start;}
                     if selected || response.hovered(){
-                        ui.painter().rect_filled(rect,6.0,if selected{settings_color(ctx,Color32::from_rgb(48,52,59),Color32::from_rgb(232,235,240))}else{settings_color(ctx,Color32::from_rgb(37,40,46),Color32::from_rgb(239,241,245))});
+                        ui.painter().rect_filled(rect,6.0,if selected{crate::settings_theme::selected_surface(ctx)}else{settings_color(ctx,Color32::from_rgb(37,40,46),Color32::from_rgb(239,241,245))});
                     }
+                    if selected {
+                        let marker=egui::Rect::from_center_size(egui::pos2(rect.left()+2.0,rect.center().y),egui::vec2(3.0,16.0));
+                        ui.painter().rect_filled(marker,1.5,crate::settings_theme::accent(ctx));
+                    }
+                    if response.has_focus() {ui.painter().rect_stroke(rect.shrink(1.0),6.0,ui.visuals().selection.stroke,egui::StrokeKind::Inside);}
                     let icon=match start {
+                        crate::pet_companion::SETTINGS_TAB=>egui::include_image!("../assets/settings-icons/paw.svg"),
                         0=>egui::include_image!("../assets/settings-icons/settings-2.svg"),
                         11=>egui::include_image!("../assets/settings-icons/chart-no-axes-combined.svg"),
                         10=>egui::include_image!("../assets/settings-icons/panels-top-left.svg"),
@@ -1622,19 +1635,20 @@ impl App {
                         _=>egui::include_image!("../assets/settings-icons/info.svg"),
                     };
                     let icon_bg=egui::Rect::from_center_size(egui::pos2(rect.left()+20.0,rect.center().y),egui::vec2(18.0,18.0));
-                    egui::Image::new(icon).tint(settings_color(ctx,Color32::from_rgb(189,195,205),Color32::from_rgb(91,100,114))).paint_at(ui,icon_bg);
-                    ui.painter().text(egui::pos2(rect.left()+38.0,rect.center().y),egui::Align2::LEFT_CENTER,name,theme::settings_font(14.0),if selected{settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))}else{settings_color(ctx,Color32::from_gray(225),Color32::from_rgb(69,77,89))});
+                    let ink=if selected {crate::settings_theme::accent(ctx)} else {settings_color(ctx,Color32::from_gray(225),Color32::from_rgb(69,77,89))};
+                    egui::Image::new(icon).tint(if selected{ink}else{crate::settings_theme::muted(ctx)}).paint_at(ui,icon_bg);
+                    ui.painter().text(egui::pos2(rect.left()+38.0,rect.center().y),egui::Align2::LEFT_CENTER,name,theme::settings_font(14.0),ink);
                     ui.add_space(3.0);
                 }
                 });
             });
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(25,25,27),Color32::WHITE)).inner_margin(egui::Margin::symmetric(24,24))).show(ctx,|ui|{
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::settings_theme::canvas(ctx)).inner_margin(egui::Margin::symmetric(24,24))).show(ctx,|ui|{
                 ui.spacing_mut().item_spacing=egui::vec2(8.0,8.0);
                 ui.spacing_mut().button_padding=egui::vec2(12.0,7.0);
                 ui.style_mut().text_styles.insert(egui::TextStyle::Small,theme::settings_font(13.0));
                 ui.visuals_mut().override_text_color=Some(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41)));
                 ui.visuals_mut().extreme_bg_color=settings_color(ctx,Color32::from_rgb(25,25,28),Color32::from_rgb(244,246,249));
-                let titles=["常规","音乐与歌词","专注","饮水","待办","置物","通知","邮箱","日程","关于","页面管理","AI 额度","任务与消息","剪贴板历史","配置同步","天气"];
+                let titles=["常规","音乐与歌词","专注","饮水","待办","置物","通知","邮箱","日程","关于","页面管理","AI 额度","任务与消息","剪贴板历史","配置同步","天气","桌宠"];
                 ui.label(egui::RichText::new(titles[self.settings_tab.min(titles.len()-1)]).size(21.0).strong().color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
                 if let Some((_,start,end))=SETTINGS_GROUPS.iter().find(|(_,start,end)|(*start..=*end).contains(&self.settings_tab)) {
                     if start!=end {
@@ -1673,6 +1687,7 @@ impl App {
                         if !self.module_on(page) {ui.disable();}
                     }
                     match self.settings_tab {
+                    crate::pet_companion::SETTINGS_TAB => self.pet_settings(ui),
                     12=>self.integration_settings(ui),
                     13=>self.clipboard_settings(ui),
                     14=>self.config_sync_settings(ui),
@@ -2325,7 +2340,9 @@ impl App {
                                     // 另起 `daozai.exe --collect-diagnostics`：在新窗口里收集，诊断包保存到桌面并自动选中。
                                     if crate::diagnostics_tool::launch().is_err(){self.say("无法启动诊断收集，请尝试从开始菜单打开诊断工具");}
                                 }
-                                ui.label(egui::RichText::new("设备图标：Solar Icons · 480 Design").size(11.0).color(settings_color(ctx,Color32::from_gray(150),Color32::from_gray(105))));
+                            });
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(egui::RichText::new("设备图标：Solar Icons · 480 Design").size(12.0).color(settings_color(ctx,Color32::from_gray(170),Color32::from_gray(90))));
 
                                 ui.hyperlink_to("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
                             });

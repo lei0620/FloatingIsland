@@ -64,6 +64,7 @@ mod extras;
 mod notification_settings;
 mod pet;
 mod pet_expressions;
+mod pet_companion;
 mod bar_layout;
 mod resident_settings;
 mod avoidance;
